@@ -382,6 +382,7 @@ pub const App = struct {
 pub const Platform = union(PlatformTag) {
     macos: MacOS,
     ios: IOS,
+    windows: Windows,
 
     // If our build target for libghostty is not darwin then we do
     // not include macos support at all.
@@ -395,6 +396,13 @@ pub const Platform = union(PlatformTag) {
         uiview: objc.Object,
     } else void;
 
+    /// Windows surfaces render offscreen; the embedder pulls frames with
+    /// `ghostty_surface_take_frame` and presents them itself.
+    pub const Windows = if (builtin.target.os.tag == .windows) struct {
+        /// Optional owner window for native dialogs. May be null.
+        hwnd: ?*anyopaque,
+    } else void;
+
     // The C ABI compatible version of this union. The tag is expected
     // to be stored elsewhere.
     pub const C = extern union {
@@ -404,6 +412,10 @@ pub const Platform = union(PlatformTag) {
 
         ios: extern struct {
             uiview: ?*anyopaque,
+        },
+
+        windows: extern struct {
+            hwnd: ?*anyopaque,
         },
     };
 
@@ -424,6 +436,11 @@ pub const Platform = union(PlatformTag) {
                     break :ios error.UIViewMustBeSet);
                 break :ios .{ .ios = .{ .uiview = uiview } };
             } else error.UnsupportedPlatform,
+
+            .windows => if (Windows != void)
+                .{ .windows = .{ .hwnd = c_platform.windows.hwnd } }
+            else
+                error.UnsupportedPlatform,
         };
     }
 };
@@ -434,6 +451,7 @@ pub const PlatformTag = enum(c_int) {
 
     macos = 1,
     ios = 2,
+    windows = 3,
 };
 
 pub const EnvVar = extern struct {
@@ -1949,6 +1967,75 @@ pub const CAPI = struct {
     /// call as soon as possible (NOW if possible).
     export fn ghostty_surface_draw(surface: *Surface) void {
         surface.draw();
+    }
+
+    /// A rendered frame handed to the embedder (`ghostty_frame_s`).
+    pub const Frame = extern struct {
+        width: u32 = 0,
+        height: u32 = 0,
+        stride: u32 = 0,
+        format: Format = .bgra8,
+        bottom_up: bool = false,
+        pixels: ?[*]const u8 = null,
+        handle: ?*anyopaque = null,
+
+        pub const Format = enum(c_int) {
+            bgra8 = 0,
+            rgba8 = 1,
+        };
+    };
+
+    /// Take the latest frame the renderer finished, for renderers that
+    /// render offscreen (OpenGL on Windows). Call it after the surface's
+    /// GHOSTTY_ACTION_RENDER. Returns false when there is no new frame or
+    /// the renderer presents by itself (Metal). A true return must be
+    /// paired with ghostty_surface_free_frame.
+    export fn ghostty_surface_take_frame(surface: *Surface, out: *Frame) bool {
+        out.* = .{};
+        const ExportedFrame = renderer.Renderer.ExportedFrame;
+        if (comptime ExportedFrame == void) return false;
+
+        const frame = surface.core_surface.renderer.takeFrame() orelse return false;
+        switch (frame) {
+            .memory => |m| {
+                const owned = global.alloc().create(ExportedFrame) catch {
+                    frame.deinit();
+                    return false;
+                };
+                owned.* = frame;
+
+                // See OpenGL.ExportedFrame.Memory: Windows reads bottom-up
+                // BGRA straight from glReadPixels; elsewhere it is RGBA.
+                const windows = comptime builtin.os.tag == .windows;
+                out.* = .{
+                    .width = m.width,
+                    .height = m.height,
+                    .stride = m.width * 4,
+                    .format = if (windows) .bgra8 else .rgba8,
+                    .bottom_up = windows,
+                    .pixels = m.pixels.ptr,
+                    .handle = owned,
+                };
+                return true;
+            },
+
+            // DMA-BUFs are only presentable by the GTK apprt.
+            else => {
+                frame.deinit();
+                return false;
+            },
+        }
+    }
+
+    /// Release a frame from ghostty_surface_take_frame.
+    export fn ghostty_surface_free_frame(frame: *Frame) void {
+        const ExportedFrame = renderer.Renderer.ExportedFrame;
+        if (comptime ExportedFrame == void) return;
+
+        const ptr: *ExportedFrame = @ptrCast(@alignCast(frame.handle orelse return));
+        ptr.deinit();
+        global.alloc().destroy(ptr);
+        frame.* = .{};
     }
 
     /// Update the size of a surface. This will trigger resize notifications

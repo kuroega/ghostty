@@ -512,7 +512,13 @@ pub fn add(
     }
 
     // Other dependencies, mostly pure Zig
-    if (b.lazyDependency("opengl", .{})) |dep| {
+    // Pass the target so glad's C types (e.g. GLsizeiptr) are translated
+    // for it rather than for the host, which matters when cross-compiling
+    // between LP64 and LLP64 (macOS -> Windows).
+    if (b.lazyDependency("opengl", .{
+        .target = target,
+        .optimize = optimize,
+    })) |dep| {
         step.root_module.addImport("opengl", dep.module("opengl"));
     }
     if (b.lazyDependency("vaxis", .{

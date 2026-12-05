@@ -70,6 +70,7 @@ typedef enum {
   GHOSTTY_PLATFORM_INVALID,
   GHOSTTY_PLATFORM_MACOS,
   GHOSTTY_PLATFORM_IOS,
+  GHOSTTY_PLATFORM_WINDOWS,
 } ghostty_platform_e;
 
 typedef enum {
@@ -494,10 +495,41 @@ typedef struct {
   void* uiview;
 } ghostty_platform_ios_s;
 
+// Windows surfaces render offscreen. The embedder pulls each finished
+// frame with ghostty_surface_take_frame when it receives
+// GHOSTTY_ACTION_RENDER and presents it however it likes (for example
+// in a WinUI SwapChainPanel). The window handle is optional and is only
+// used as an owner for native dialogs; it may be NULL.
+typedef struct {
+  void* hwnd;
+} ghostty_platform_windows_s;
+
 typedef union {
   ghostty_platform_macos_s macos;
   ghostty_platform_ios_s ios;
+  ghostty_platform_windows_s windows;
 } ghostty_platform_u;
+
+typedef enum {
+  // 8-bit BGRA, premultiplied alpha.
+  GHOSTTY_FRAME_FORMAT_BGRA8 = 0,
+  // 8-bit RGBA, premultiplied alpha.
+  GHOSTTY_FRAME_FORMAT_RGBA8 = 1,
+} ghostty_frame_format_e;
+
+// A rendered frame in CPU memory, owned by libghostty until it is
+// released with ghostty_surface_free_frame. Rows are `stride` bytes
+// apart. When `bottom_up` is true the first row in memory is the
+// bottom row of the image (OpenGL's origin).
+typedef struct {
+  uint32_t width;
+  uint32_t height;
+  uint32_t stride;
+  ghostty_frame_format_e format;
+  bool bottom_up;
+  const uint8_t* pixels;
+  void* handle;
+} ghostty_frame_s;
 
 typedef enum {
   GHOSTTY_SURFACE_CONTEXT_WINDOW = 0,
@@ -1188,6 +1220,9 @@ GHOSTTY_API bool ghostty_surface_needs_confirm_quit(ghostty_surface_t);
 GHOSTTY_API bool ghostty_surface_process_exited(ghostty_surface_t);
 GHOSTTY_API void ghostty_surface_refresh(ghostty_surface_t);
 GHOSTTY_API void ghostty_surface_draw(ghostty_surface_t);
+GHOSTTY_API bool ghostty_surface_take_frame(ghostty_surface_t,
+                                            ghostty_frame_s*);
+GHOSTTY_API void ghostty_surface_free_frame(ghostty_frame_s*);
 GHOSTTY_API void ghostty_surface_set_content_scale(ghostty_surface_t, double, double);
 GHOSTTY_API void ghostty_surface_set_focus(ghostty_surface_t, bool);
 GHOSTTY_API void ghostty_surface_set_occlusion(ghostty_surface_t, bool);

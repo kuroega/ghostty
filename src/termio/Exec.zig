@@ -1299,6 +1299,20 @@ const Subprocess = struct {
     /// information is not available on a particular platform.
     pub fn getProcessInfo(self: *Subprocess, comptime info: ProcessInfo) ?ProcessInfo.Type(info) {
         const pty = &(self.pty orelse return null);
+
+        // ConPTY has no foreground process group; approximate it from the
+        // process tree below the shell we started.
+        if (comptime builtin.os.tag == .windows and info == .foreground_pid) {
+            const process = self.process orelse return null;
+            const handle = switch (process) {
+                .fork_exec => |cmd| cmd.pid orelse return null,
+                else => return null,
+            };
+            const winproc = @import("../os/windows_process.zig");
+            const shell = winproc.processId(handle) orelse return null;
+            return winproc.foregroundDescendant(shell);
+        }
+
         return pty.getProcessInfo(info);
     }
 };
